@@ -27,7 +27,70 @@ def reset(nn):
             _reset(nn)
 
 
+# class GINEConv(MessagePassing):
+#     def __init__(self, input_channels, hidden_channels, edge_dim: Optional[int] = None, 
+#                  eps: float = 0., train_eps: bool = False, 
+#                  **kwargs):
+#         kwargs.setdefault('aggr', 'add')
+#         super(GINEConv, self).__init__(**kwargs)
+#         self.initial_eps = eps
+#         if train_eps:
+#             self.eps = torch.nn.Parameter(torch.Tensor([eps]))
+#         else:
+#             self.register_buffer('eps', torch.Tensor([eps]))
+        
+#         self.nn = nn.Sequential(
+#                     nn.Linear(input_channels, hidden_channels), 
+#                     nn.ReLU(), 
+#                     nn.Linear(hidden_channels, hidden_channels))
+        
+#         if edge_dim is not None:
+#             self.lin = nn.Linear(edge_dim, input_channels)
+#         else:
+#             self.lin = None
+        
+#         self.reset_parameters()
+
+#     def reset_parameters(self):
+#         reset(self.nn)
+#         self.eps.data.fill_(self.initial_eps)
+#         if self.lin is not None:
+#             self.lin.reset_parameters()
+
+#     def forward(self, x: Union[Tensor, OptPairTensor], edge_index: Adj,
+#                 edge_attr: OptTensor = None, edge_weight: OptTensor = None, size: Size = None) -> Tensor:
+#         """"""
+#         if isinstance(x, Tensor):
+#             x: OptPairTensor = (x, x)
+
+#         # propagate_type: (x: OptPairTensor, edge_attr: OptTensor)
+#         out = self.propagate(edge_index, x=x, edge_attr=edge_attr, edge_weight=edge_weight, size=size)
+
+#         x_r = x[1]
+#         if x_r is not None:
+#             out += (1 + self.eps) * x_r
+
+#         return self.nn(out)
+
+#     def message(self, x_j: Tensor, edge_attr: Tensor, edge_weight: Tensor) -> Tensor:
+#         if self.lin is None and x_j.size(-1) != edge_attr.size(-1):
+#             raise ValueError("Node and edge feature dimensionalities do not "
+#                              "match. Consider setting the 'edge_dim' "
+#                              "attribute of 'GINEConv'")
+
+#         if self.lin is not None:
+#             edge_attr = self.lin(edge_attr)
+
+#         if edge_weight is None:
+#             return F.relu(x_j + edge_attr)
+#         else:
+#             return F.relu((x_j + edge_attr) * edge_weight.view(-1, 1))
+
+#     def __repr__(self):
+#         return '{}(nn={})'.format(self.__class__.__name__, self.nn)
+
 class GINEConv(MessagePassing):
+    # propagate_type: (x: OptPairTensor, edge_attr: OptTensor, edge_weight: OptTensor)
     def __init__(self, input_channels, hidden_channels, edge_dim: Optional[int] = None, 
                  eps: float = 0., train_eps: bool = False, 
                  **kwargs):
@@ -63,7 +126,7 @@ class GINEConv(MessagePassing):
         if isinstance(x, Tensor):
             x: OptPairTensor = (x, x)
 
-        # propagate_type: (x: OptPairTensor, edge_attr: OptTensor)
+        # propagate: pass both edge_attr and edge_weight (they are optional)
         out = self.propagate(edge_index, x=x, edge_attr=edge_attr, edge_weight=edge_weight, size=size)
 
         x_r = x[1]
@@ -72,63 +135,70 @@ class GINEConv(MessagePassing):
 
         return self.nn(out)
 
-    def message(self, x_j: Tensor, edge_attr: Tensor, edge_weight: Tensor) -> Tensor:
-        if self.lin is None and x_j.size(-1) != edge_attr.size(-1):
-            raise ValueError("Node and edge feature dimensionalities do not "
-                             "match. Consider setting the 'edge_dim' "
-                             "attribute of 'GINEConv'")
+    def message(self, x_j: Tensor, edge_attr: Optional[Tensor] = None, edge_weight: Optional[Tensor] = None) -> Tensor:
+        # handle missing edge_attr/edge_weight gracefully
+        if edge_attr is None and self.lin is not None:
+            # if we expect edge attributes but none provided -> create zeros
+            edge_attr = torch.zeros((x_j.size(0), self.lin.in_features), device=x_j.device, dtype=x_j.dtype)
 
-        if self.lin is not None:
-            edge_attr = self.lin(edge_attr)
+        if edge_attr is not None and self.lin is not None:
+            edge_attr = self.lin(edge_attr)  # map edge_attr -> node-dim
 
-        if edge_weight is None:
-            return F.relu(x_j + edge_attr)
+        if edge_attr is None:
+            # no edge_attr available
+            if edge_weight is None:
+                return F.relu(x_j)
+            else:
+                return F.relu(x_j * edge_weight.view(-1, 1))
         else:
-            return F.relu((x_j + edge_attr) * edge_weight.view(-1, 1))
+            # have edge_attr (possibly transformed by lin)
+            if edge_weight is None:
+                return F.relu(x_j + edge_attr)
+            else:
+                return F.relu((x_j + edge_attr) * edge_weight.view(-1, 1))
 
     def __repr__(self):
         return '{}(nn={})'.format(self.__class__.__name__, self.nn)
 
 
+# class WGINConv(MessagePassing):
+# 	def __init__(self, input_channels, hidden_channels: int, eps: float = 0., train_eps: bool = False,
+#                  edge_dim=0, 
+# 				 **kwargs):
+# 		kwargs.setdefault('aggr', 'add')
+# 		super(WGINConv, self).__init__(**kwargs)
+# 		self.nn = nn.Sequential(
+#                     nn.Linear(input_channels, hidden_channels), 
+#                     nn.ReLU(), 
+#                     nn.Linear(hidden_channels, hidden_channels))
+# 		self.initial_eps = eps
+# 		if train_eps:
+# 			self.eps = torch.nn.Parameter(torch.Tensor([eps]))
+# 		else:
+# 			self.register_buffer('eps', torch.Tensor([eps]))
+# 		self.reset_parameters()
 
-class WGINConv(MessagePassing):
-	def __init__(self, input_channels, hidden_channels: int, eps: float = 0., train_eps: bool = False,
-                 edge_dim=0, 
-				 **kwargs):
-		kwargs.setdefault('aggr', 'add')
-		super(WGINConv, self).__init__(**kwargs)
-		self.nn = nn.Sequential(
-                    nn.Linear(input_channels, hidden_channels), 
-                    nn.ReLU(), 
-                    nn.Linear(hidden_channels, hidden_channels))
-		self.initial_eps = eps
-		if train_eps:
-			self.eps = torch.nn.Parameter(torch.Tensor([eps]))
-		else:
-			self.register_buffer('eps', torch.Tensor([eps]))
-		self.reset_parameters()
+# 	def reset_parameters(self):
+# 		reset(self.nn)
+# 		self.eps.data.fill_(self.initial_eps)
 
-	def reset_parameters(self):
-		reset(self.nn)
-		self.eps.data.fill_(self.initial_eps)
+# 	def forward(self, x: Union[Tensor, OptPairTensor], edge_index: Adj, edge_weight = None, edge_attr=None, 
+# 				size: Size = None) -> Tensor:
+# 		""""""
+# 		if isinstance(x, Tensor):
+# 			x: OptPairTensor = (x, x)
+# 		# propagate_type: (x: OptPairTensor)
+# 		out = self.propagate(edge_index, x=x, edge_weight=edge_weight, size=size)
+# 		x_r = x[1]
+# 		if x_r is not None:
+# 			out += (1 + self.eps) * x_r
+# 		return self.nn(out)
 
-	def forward(self, x: Union[Tensor, OptPairTensor], edge_index: Adj, edge_weight = None, edge_attr=None, 
-				size: Size = None) -> Tensor:
-		""""""
-		if isinstance(x, Tensor):
-			x: OptPairTensor = (x, x)
-		# propagate_type: (x: OptPairTensor)
-		out = self.propagate(edge_index, x=x, edge_weight=edge_weight, size=size)
-		x_r = x[1]
-		if x_r is not None:
-			out += (1 + self.eps) * x_r
-		return self.nn(out)
+# 	def message(self, x_j: Tensor, edge_weight) -> Tensor:
+# 		return x_j if edge_weight is None else x_j * edge_weight.view(-1, 1)
 
-	def message(self, x_j: Tensor, edge_weight) -> Tensor:
-		return x_j if edge_weight is None else x_j * edge_weight.view(-1, 1)
-
-	def __repr__(self):
-	    return '{}(nn={})'.format(self.__class__.__name__, self.nn)
+# 	def __repr__(self):
+# 	    return '{}(nn={})'.format(self.__class__.__name__, self.nn)
 
 
 class GraphNodeEncoder(torch.nn.Module):
@@ -167,6 +237,62 @@ class GraphNodeEncoder(torch.nn.Module):
         g = torch.cat(gs, dim=1)
         # g = self.post_transform(g)
         return z, g
+
+class WGINConv(MessagePassing):
+    # propagate_type: (x: OptPairTensor, edge_attr: OptTensor, edge_weight: OptTensor)
+    def __init__(self, input_channels, hidden_channels: int, eps: float = 0., train_eps: bool = False,
+                 edge_dim=0, 
+                 **kwargs):
+        kwargs.setdefault('aggr', 'add')
+        super(WGINConv, self).__init__(**kwargs)
+        self.nn = nn.Sequential(
+                    nn.Linear(input_channels, hidden_channels), 
+                    nn.ReLU(), 
+                    nn.Linear(hidden_channels, hidden_channels))
+        self.initial_eps = eps
+        if train_eps:
+            self.eps = torch.nn.Parameter(torch.Tensor([eps]))
+        else:
+            self.register_buffer('eps', torch.Tensor([eps]))
+        self.reset_parameters()
+
+    def reset_parameters(self):
+        reset(self.nn)
+        self.eps.data.fill_(self.initial_eps)
+
+    def forward(self, x: Union[Tensor, OptPairTensor], edge_index: Adj, edge_weight: OptTensor = None, edge_attr: OptTensor = None, 
+                size: Size = None) -> Tensor:
+        """"""
+        if isinstance(x, Tensor):
+            x: OptPairTensor = (x, x)
+        # pass both; message will accept either
+        out = self.propagate(edge_index, x=x, edge_attr=edge_attr, edge_weight=edge_weight, size=size)
+        x_r = x[1]
+        if x_r is not None:
+            out += (1 + self.eps) * x_r
+        return self.nn(out)
+
+    def message(self, x_j: Tensor, edge_attr: Optional[Tensor] = None, edge_weight: Optional[Tensor] = None) -> Tensor:
+        # Priority: if edge_attr is given, try to use it (if it looks like a scalar weight or matches dims).
+        if edge_attr is None and edge_weight is None:
+            return x_j
+        if edge_attr is None and edge_weight is not None:
+            return x_j * edge_weight.view(-1, 1)
+        # if edge_attr provided:
+        if edge_attr.dim() == 1 or (edge_attr.dim() == 2 and edge_attr.size(1) == 1):
+            # scalar-like
+            return x_j * edge_attr.view(-1, 1)
+        else:
+            # if matches node dim, elementwise multiply; otherwise fallback to add/mask as appropriate
+            if edge_attr.size(-1) == x_j.size(-1):
+                return x_j * edge_attr
+            else:
+                # fallback: ignore attr shape mismatch and return neighbor features
+                return x_j
+
+    def __repr__(self):
+        return '{}(nn={})'.format(self.__class__.__name__, self.nn)
+
 
 class GraphEncoder(torch.nn.Module):
     def __init__(self, graph_node_encoder, augmentor, x_norm_part=1):

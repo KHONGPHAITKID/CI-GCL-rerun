@@ -352,7 +352,7 @@ def main():
     # checkpoints_path = "./checkpoints/{}".format(dataset_name)
     
     # data load
-    path = osp.join(osp.expanduser('~'), 'datasets')
+    path = 'E:\\CI-GCL\\data'
     dataset, split = load_dataset_graphcls(path, dataset_name, args)
 
     # description
@@ -396,7 +396,7 @@ def main():
     else:
         whole_processed_dataset_save_path = osp.join(path, dataset_name, f"whole_processed_dataset_{EIGEN_VEC_NUM}.pt")
     if osp.exists(whole_processed_dataset_save_path) and load_dataset:
-        dataset_dict = torch.load(whole_processed_dataset_save_path)
+        dataset_dict = torch.load(whole_processed_dataset_save_path, weights_only=False)
     else:
         all_degrees = []
         all_edge_weights = []

@@ -12,7 +12,7 @@ import re
 from GCL.eval import get_split
 from sklearn.preprocessing import LabelEncoder
 from torch_geometric.data import HeteroData, Data, Dataset, InMemoryDataset
-from gensim.models import KeyedVectors
+# from gensim.models import KeyedVectors
 from torch_geometric.datasets import WikiCS, Planetoid, Coauthor, Amazon, TUDataset, MoleculeNet, GNNBenchmarkDataset, MNISTSuperpixels
 from bio_data_loader import BioDataset
 from chem_data_loader import MoleculeDataset
