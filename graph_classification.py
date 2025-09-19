@@ -15,6 +15,8 @@ import numpy as np
 import networkx as nx
 import sys
 import time
+import json
+import csv
 
 from torch import nn
 from tqdm import tqdm
@@ -28,15 +30,70 @@ from GCL.utils import (compute_infonce, cluster_get, CustomDataLoader, compute_c
                        k_fold, save_model_evaluator, load_model_evaluator, str_to_bool, add_extra_pos_mask, 
                        degree, topo_cluster_labels_get, compute_spectral_topo_loss, compute_spectral_feature_loss, 
                        print_memory_usage, print_args)
-from sklearn.metrics import f1_score
+from sklearn.metrics import f1_score, accuracy_score
 from datetime import datetime
 from general_data_loader import load_dataset_graphcls, get_split_mask, CombinedDataset, get_subgraph_edge_attr_with_postfix
 from torch_geometric.utils import scatter, to_networkx, to_dense_adj, get_laplacian
 from sklearn.model_selection import KFold
 
 
+def save_structured_results(dataset_name, mode, run_id, results, args, execution_time=None):
+    """Save experiment results in structured format (CSV and JSON)"""
+    # Create results directory if it doesn't exist
+    results_dir = f'./results/{dataset_name}'
+    if not osp.exists('./results'):
+        os.mkdir('./results')
+    if not osp.exists(results_dir):
+        os.mkdir(results_dir)
+
+    # Prepare result data
+    result_data = {
+        'run_id': run_id,
+        'dataset_name': dataset_name,
+        'mode': mode,
+        'timestamp': datetime.now().isoformat(),
+        'execution_time_seconds': execution_time,
+        'accuracy': results['accuracy'],
+        'accuracy_percent': results['accuracy'] * 100,
+        'micro_f1': results['micro_f1'],
+        'macro_f1': results['macro_f1'],
+        'augmentation_1': args.__dict__.get('aug1_type', 'Unknown'),
+        'augmentation_2': args.__dict__.get('aug2_type', 'Unknown'),
+        'spectral_topo_weight': args.spectral_topo_weight,
+        'spectral_feature_weight': args.spectral_feature_weight,
+        'cluster_reg_weight': args.cluster_reg_weight,
+        'batch_size': args.batch_size,
+        'epochs': args.epochs,
+        'use_spectral_fea': args.use_spectral_fea,
+        'use_spectral_topo': args.use_spectral_topo,
+        'use_cluster_reg': args.use_cluster_reg,
+        'use_degree': args.use_degree,
+        'linear': args.linear,
+        'gpu': args.gpu
+    }
+
+    # Save as JSON
+    json_filename = f'{results_dir}/results_{mode}_run_{run_id}.json'
+    with open(json_filename, 'w') as f:
+        json.dump(result_data, f, indent=2)
+
+    # Save/append to CSV
+    csv_filename = f'{results_dir}/results_{mode}_summary.csv'
+    file_exists = osp.exists(csv_filename)
+
+    with open(csv_filename, 'a', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=result_data.keys())
+        if not file_exists:
+            writer.writeheader()
+        writer.writerow(result_data)
+
+    print(f"Results saved to {json_filename} and {csv_filename}")
+    return json_filename, csv_filename
+
 def get_config():
     parser = argparse.ArgumentParser()
+
+    parser.add_argument("--run_id", type=int, default=1, help="Run ID for this experiment")
     
     parser.add_argument("--load_subgraph", type=str_to_bool, default=True)
     parser.add_argument("--use_cluster_reg", type=str_to_bool, default=False)
@@ -280,9 +337,12 @@ def test(encoder_model, dataloader, args, split, epoch_select="val_max", best_ev
         else:
             x_test = x[split['test']].detach().cpu().numpy()
             y_test = y[split['test']].detach().cpu().numpy()
-            test_micro = f1_score(y_test, best_evaluator.predict(x_test), average='micro')
-            test_macro = f1_score(y_test, best_evaluator.predict(x_test), average='macro')
+            y_pred = best_evaluator.predict(x_test)
+            test_accuracy = accuracy_score(y_test, y_pred)
+            test_micro = f1_score(y_test, y_pred, average='micro')
+            test_macro = f1_score(y_test, y_pred, average='macro')
             result = {
+                'accuracy': test_accuracy,
                 'micro_f1': test_micro,
                 'macro_f1': test_macro,
             }
@@ -592,6 +652,10 @@ def main():
 
     print(augs_type)
 
+    # Store augmentation types in args for result saving
+    args.aug1_type = augs_type[0]
+    args.aug2_type = augs_type[1]
+
     checkpoints_path = "./checkpoints/{}/{}_{}".format(dataset_name, augs_type[0], augs_type[1])
     if not osp.exists(checkpoints_path):
         os.mkdir(checkpoints_path)
@@ -623,11 +687,15 @@ def main():
     split = get_split(num_samples=len(dataset), train_ratio=0.8, test_ratio=0.1)
     best_acc = 0
     print("-"*40+f"Starting"+"-"*40)
-    all_results = {'micro_f1': [], 
+    experiment_start_time = time.time()
+    all_results = {'accuracy': [],
+                   'micro_f1': [],
                    'macro_f1': []}
-    all_max_results = {'micro_f1': [],
+    all_max_results = {'accuracy': [],
+                       'micro_f1': [],
                        'macro_f1': []}
-    all_min_results = {'micro_f1': [],
+    all_min_results = {'accuracy': [],
+                       'micro_f1': [],
                        'macro_f1': []}
     test_acc = "nan"
     # print_memory_usage()
@@ -639,38 +707,46 @@ def main():
                 save_model_evaluator(checkpoints_path, encoder_model, post_fix=epoch, par_id=args.par_id)
             
             if ((dataset_name!="COLLAB") or (dataset_name=="COLLAB" and epoch>150)) and epoch % val_gap == 0:
-                all_fold_results = {'micro_f1': [], 
+                all_fold_results = {'accuracy': [],
+                                    'micro_f1': [],
                                     'macro_f1': []}
                 for fold_i, (train_idx, val_idx, test_idx) in enumerate(k_fold(len(dataset), epoch_select=args.epoch_select)):
-                    split = {'train': torch.asarray(train_idx, device=device), 
+                    split = {'train': torch.asarray(train_idx, device=device),
                              'valid': torch.asarray(val_idx, device=device),
                              'test':  torch.asarray(test_idx, device=device)}
                     test_result, best_evaluator = test(encoder_model, dataloader, args, split, epoch_select=args.epoch_select, best_evaluator=None, device=device)
 
+                    all_fold_results['accuracy'].append(test_result['accuracy'])
                     all_fold_results['micro_f1'].append(test_result['micro_f1'])
                     all_fold_results['macro_f1'].append(test_result['macro_f1'])
-                avg_results = {'micro_f1': np.mean(all_fold_results['micro_f1']), 
+                avg_results = {'accuracy': np.mean(all_fold_results['accuracy']),
+                            'micro_f1': np.mean(all_fold_results['micro_f1']),
                             'macro_f1': np.mean(all_fold_results['macro_f1'])}
-                max_results = {'micro_f1': np.max(all_fold_results['micro_f1']), 
+                max_results = {'accuracy': np.max(all_fold_results['accuracy']),
+                            'micro_f1': np.max(all_fold_results['micro_f1']),
                             'macro_f1': np.max(all_fold_results['macro_f1'])}
-                min_results = {'micro_f1': np.min(all_fold_results['micro_f1']), 
+                min_results = {'accuracy': np.min(all_fold_results['accuracy']),
+                            'micro_f1': np.min(all_fold_results['micro_f1']),
                             'macro_f1': np.min(all_fold_results['macro_f1'])}
+                all_results['accuracy'].append(avg_results['accuracy'])
                 all_results['micro_f1'].append(avg_results['micro_f1'])
                 all_results['macro_f1'].append(avg_results['macro_f1'])
+                all_max_results['accuracy'].append(max_results['accuracy'])
                 all_max_results['micro_f1'].append(max_results['micro_f1'])
                 all_max_results['macro_f1'].append(max_results['macro_f1'])
+                all_min_results['accuracy'].append(min_results['accuracy'])
                 all_min_results['micro_f1'].append(min_results['micro_f1'])
                 all_min_results['macro_f1'].append(min_results['macro_f1'])
-                
-                test_acc = avg_results['micro_f1']
+
+                test_acc = avg_results['accuracy']
                 if test_acc > best_acc:
                     best_acc = test_acc
                     save_model_evaluator(checkpoints_path, encoder_model, best_evaluator, par_id=args.par_id)
 
-            pbar.set_postfix({'loss': loss, 
-                            'spec_topo': spectral_topo_loss, 
+            pbar.set_postfix({'loss': loss,
+                            'spec_topo': spectral_topo_loss,
                             'spec_feas': spectral_feature_loss,
-                            'val_acc': test_acc})
+                            'val_acc': f'{test_acc:.3f}' if isinstance(test_acc, float) else test_acc})
             pbar.update()
 
     # for epoch in range(epochs):
@@ -682,22 +758,27 @@ def main():
     best_encoder_model, best_evaluator, best_predictor = load_model_evaluator(checkpoints_path, par_id=args.par_id)
     best_encoder_model = best_encoder_model.to(device)
 
-    all_fold_results = {'micro_f1': [], 
+    all_fold_results = {'accuracy': [],
+                   'micro_f1': [],
                    'macro_f1': []}
     for fold_i, (train_idx, val_idx, test_idx) in enumerate(k_fold(len(dataset), epoch_select=args.epoch_select)):
-        split = {'train': torch.asarray(train_idx, device=device), 
+        split = {'train': torch.asarray(train_idx, device=device),
                  'valid': torch.asarray(val_idx, device=device),
                  'test':  torch.asarray(test_idx, device=device)}
-        
+
         test_result, best_evaluator = test(best_encoder_model, dataloader, args, split, epoch_select="test_max", best_evaluator=None, device=device) # only for NCI1, PROTEINS
+        all_fold_results['accuracy'].append(test_result['accuracy'])
         all_fold_results['micro_f1'].append(test_result['micro_f1'])
         all_fold_results['macro_f1'].append(test_result['macro_f1'])
         print(f"{fold_i}: {test_result}")
-    avg_results = {'micro_f1': np.mean(all_fold_results['micro_f1']), 
+    avg_results = {'accuracy': np.mean(all_fold_results['accuracy']),
+                   'micro_f1': np.mean(all_fold_results['micro_f1']),
                    'macro_f1': np.mean(all_fold_results['macro_f1'])}
-    max_results = {'micro_f1': np.max(all_fold_results['micro_f1']), 
+    max_results = {'accuracy': np.max(all_fold_results['accuracy']),
+                   'micro_f1': np.max(all_fold_results['micro_f1']),
                    'macro_f1': np.max(all_fold_results['macro_f1'])}
-    min_results = {'micro_f1': np.min(all_fold_results['micro_f1']), 
+    min_results = {'accuracy': np.min(all_fold_results['accuracy']),
+                   'micro_f1': np.min(all_fold_results['micro_f1']),
                    'macro_f1': np.min(all_fold_results['macro_f1'])}
     print(f"last test avg results: {avg_results}")
     
@@ -708,18 +789,36 @@ def main():
     # all_min_results['micro_f1'].append(min_results['micro_f1'])
     # all_min_results['macro_f1'].append(min_results['macro_f1'])
 
-    best_idx = np.argmax(all_results['micro_f1'])
-    best_results = {'micro_f1': all_results['micro_f1'][best_idx], 
+    best_idx = np.argmax(all_results['accuracy'])
+    best_results = {'accuracy': all_results['accuracy'][best_idx],
+                    'micro_f1': all_results['micro_f1'][best_idx],
                     'macro_f1': all_results['macro_f1'][best_idx]}
-    best_max_result = {'micro_f1': all_max_results['micro_f1'][best_idx], 
+    best_max_result = {'accuracy': all_max_results['accuracy'][best_idx],
+                       'micro_f1': all_max_results['micro_f1'][best_idx],
                        'macro_f1': all_max_results['macro_f1'][best_idx]}
-    best_min_result = {'micro_f1': all_min_results['micro_f1'][best_idx], 
+    best_min_result = {'accuracy': all_min_results['accuracy'][best_idx],
+                       'micro_f1': all_min_results['micro_f1'][best_idx],
                        'macro_f1': all_min_results['macro_f1'][best_idx]}
     # results
-    # print(f'(E): Avg all folds test F1Mi={avg_results["micro_f1"]:.4f}, F1Ma={avg_results["macro_f1"]:.4f}')
-    print(f'(E): Best test F1Mi={best_results["micro_f1"]:.4f}, F1Ma={best_results["macro_f1"]:.4f}')
+    print(f'(E): Best test Accuracy={best_results["accuracy"]:.4f} ({best_results["accuracy"]*100:.2f}%), F1Mi={best_results["micro_f1"]:.4f}, F1Ma={best_results["macro_f1"]:.4f}')
     logging.info("Aug_1: {}, Aug_2: {}, topo weight: {}, fea_weight: {}, avg_results: {}, max: {}, min: {}"\
                  .format(augs_type[0], augs_type[1], args.spectral_topo_weight, args.spectral_feature_weight, best_results, best_max_result, best_min_result))
+
+    # Calculate total execution time and save structured results
+    experiment_end_time = time.time()
+    total_execution_time = experiment_end_time - experiment_start_time
+    print(f"Total execution time: {total_execution_time:.2f} seconds ({total_execution_time/60:.2f} minutes)")
+
+    # Save structured results
+    save_structured_results(
+        dataset_name=args.dataset_name,
+        mode=args.mode,
+        run_id=args.run_id,
+        results=best_results,
+        args=args,
+        execution_time=total_execution_time
+    )
+
     print("-"*90)
 
 if __name__ == '__main__':

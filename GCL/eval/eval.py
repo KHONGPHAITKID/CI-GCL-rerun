@@ -93,9 +93,12 @@ class BaseSKLearnEvaluator(BaseEvaluator):
                 'param': best_params,
             }, best_model
         else:
-            test_macro = f1_score(y_test, best_model.predict(x_test), average='macro')
-            test_micro = f1_score(y_test, best_model.predict(x_test), average='micro')
+            y_pred = best_model.predict(x_test)
+            test_accuracy = accuracy_score(y_test, y_pred)
+            test_macro = f1_score(y_test, y_pred, average='macro')
+            test_micro = f1_score(y_test, y_pred, average='micro')
             return {
+                'accuracy': test_accuracy,
                 'micro_f1': test_micro,
                 'macro_f1': test_macro,
                 'param': best_params,

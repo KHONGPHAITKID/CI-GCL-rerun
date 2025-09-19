@@ -1,4 +1,5 @@
 data*
-log*
+*log*
 checkpoints*
 *__pycache__*
+results*
